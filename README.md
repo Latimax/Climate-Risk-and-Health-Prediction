@@ -1,76 +1,178 @@
 # Incubator Hub Data Science and Machine Learning
 ## Climate Risk and Health Prediction
 
-A machine learning project that predicts whether a death in Uganda is climate-sensitive, using each person's age, gender, location, date of death, and daily weather readings.
+A machine learning project that predicts whether a recorded death in Uganda is climate-sensitive, based on demographic records, location, date of death, and daily weather observations.
 
 Built as a capstone project for the Incubator Hub Data Science and Machine Learning programme.
 
+---
+
+## Table of Contents
+
+- [Project Overview](#project-overview)
+- [Dataset Summary](#dataset-summary)
+- [Exploratory Data Analysis](#exploratory-data-analysis)
+- [Feature Engineering and Preprocessing](#feature-engineering-and-preprocessing)
+- [Modelling and Results](#modelling-and-results)
+- [Feature Importance and Key Findings](#feature-importance-and-key-findings)
+- [Limitations and Future Work](#limitations-and-future-work)
+- [Getting Started](#getting-started)
+- [Repository Structure](#repository-structure)
+
+---
+
 ## Project Overview
 
-Accurate predictions can help public health officers identify the groups most at risk and plan medical services and community alerts during extreme weather.
+Extreme weather, shifting rainfall patterns, and temperature fluctuations increase the burden of climate-sensitive illnesses such as malaria, diarrhoeal disease, and respiratory infections. Reliable risk predictions can help public health officers identify the demographic groups most vulnerable to climate-related mortality and plan medical supplies, community outreach, and early alerts more effectively.
 
-**Target variable:** `is_climate_sensitive` (`1` = climate-sensitive, `0` = not climate-sensitive)
+- **Task:** Binary classification
+- **Target variable:** `is_climate_sensitive`
+  - `1` = Climate-sensitive death (**65.1%** of training records)
+  - `0` = Not climate-sensitive (**34.9%** of training records)
 
-## Data
+---
+
+## Dataset Summary
 
 | File | Rows | Columns | Description |
 |------|------|---------|-------------|
-| `Train (1).csv` | 3,146 | 13 | Training records (2007 to 2022) with the target variable |
-| `Test.csv` | 1,030 | 12 | Test records without the target variable |
+| `Train (1).csv` | 3,146 | 13 | Labelled mortality records (October 2007 to December 2022) |
+| `Test.csv` | 1,030 | 12 | Unlabelled test records used to generate `Submission.csv` |
 
-Neither file has missing values or duplicate rows. In the training set, about 65.1% of recorded deaths are climate-sensitive and 34.9% are not climate-sensitive.
+Data quality checks confirmed **0 missing values** and **0 duplicate rows** across both files.
 
-**Main input features:** `age`, `gender`, `zone` (Rural or Peri-urban), `location`, `latitude`, `longitude`, `deathdate`, `avg_temperature`, `max_temperature`, `min_temperature`, and `precipitation`.
+### Column Reference (`data_dictionary.csv`)
 
-## Approach
+| Column | Type | Description |
+|--------|------|-------------|
+| `ID` | String | Unique identifier for each mortality record |
+| `zone` | Categorical | Settlement type (`Rural` or `Peri_urban`) |
+| `gender` | Categorical | Gender of the individual (`Male` or `Female`) |
+| `deathdate` | Date (`YYYY-MM-DD`) | Recorded date of death |
+| `age` | Float | Age at time of death in years (`0` to `110`, median `3.0`) |
+| `avg_temperature` | Float | Daily average temperature at the record date (`18.9°C` to `27.0°C`) |
+| `max_temperature` | Float | Daily maximum temperature (`20.9°C` to `34.1°C`) |
+| `min_temperature` | Float | Daily minimum temperature (`15.0°C` to `21.8°C`) |
+| `precipitation` | Float | Daily total precipitation (`0.0` to `16.6` mm) |
+| `latitude` | Float | Latitude coordinate of the community |
+| `longitude` | Float | Longitude coordinate of the community |
+| `location` | String | Village, town, or district name in Uganda |
+| `is_climate_sensitive` | Integer (`0`/`1`) | Target variable (present in `Train (1).csv` only) |
 
-1. **Data quality checks:** Confirmed shapes, data types, missing values, duplicates, and summary statistics.
-2. **Exploratory data analysis:** Examined how age, temperature, zone, gender, and location relate to the outcome.
-3. **Feature engineering:** Extracted month and year of death, a wet/dry season flag, age bands, and daily temperature range (`max_temperature - min_temperature`).
-4. **Preprocessing:** One-hot encoded categorical columns, scaled all numeric features on the training split, and held out 20% of the training data (stratified) for validation.
-5. **Model comparison:** Trained Logistic Regression, depth-regularised Random Forest, and Gradient Boosting (`HistGradientBoostingClassifier`).
-6. **Tuning and ensembling:** Tuned Gradient Boosting hyperparameters with 5-fold cross-validation (`GridSearchCV`) and combined all three models in a Soft-Voting Ensemble.
-7. **Interpretation:** Used permutation importance on the validation set to check which features drive the predictions.
-8. **Final predictions:** Retrained the final ensemble on the full training dataset and generated `Submission.csv`.
+---
 
-## Results
+## Exploratory Data Analysis
 
-Validation set performance:
+Key patterns observed during exploration:
+
+- **Strong age gradient:** Mortality records are heavily skewed toward young children (at least 25% of records are infants aged `0`, and half are aged `3` or younger). Roughly **83%** of deaths under age 5 are climate-sensitive, falling steadily to **29%** among adults over age 60 (`-0.44` correlation with the target).
+- **Gender and zone:** Female records have a slightly higher climate-sensitive share (**67%**) than male records (**63%**). Rural (**66%**) and peri-urban (**64%**) zones have nearly identical overall rates on their own.
+- **Daily weather overlap:** Both outcome groups share an average daily temperature near **22.1°C** with similar spread, showing that single-day temperature or rainfall alone does not cleanly separate the two classes.
+- **Geographic clustering:** Most training records cluster in eastern Uganda (around Iganga and neighbouring districts), with climate-sensitive and non-climate-sensitive cases occurring side by side in the same communities.
+
+---
+
+## Feature Engineering and Preprocessing
+
+### Engineered Features
+
+Five domain features were derived from the raw columns prior to modelling:
+
+| Feature | Source | Rationale |
+|---------|--------|-----------|
+| `death_month` | `deathdate` | Captures month-to-month seasonal variation (`1` to `12`) |
+| `death_year` | `deathdate` | Captures multi-year shifts in climate-sensitive mortality (`2007` to `2022`) |
+| `season` | `death_month` | Flags Uganda's main rainy months (`Mar-May` and `Sep-Nov` as `Wet`, others `Dry`) |
+| `age_group` | `age` | Groups age into four life stages: `Under 5`, `6 to 18`, `19 to 60`, and `Over 60` |
+| `temp_range` | `max_temperature - min_temperature` | Measures within-day temperature swing when daily averages overlap |
+
+### Preprocessing Steps
+
+1. **Categorical encoding:** One-hot encoded `zone`, `gender`, `season`, and `age_group` (`drop_first=True`) and aligned training and test columns.
+2. **Validation split:** Held out **20%** of `Train (1).csv` (630 rows) as a stratified validation set (`random_state=42`) so class proportions match the 80% training split (2,516 rows).
+3. **Feature scaling:** Standardised all numeric columns (`StandardScaler` fitted strictly on the training split and applied to validation and test sets) so linear models converge reliably without data leakage.
+
+---
+
+## Modelling and Results
+
+Three model families with different strengths were trained and compared on the held-out validation set, followed by hyperparameter tuning and soft-voting ensembling:
+
+1. **Logistic Regression:** Fast, interpretable linear baseline modelling log-odds of climate sensitivity.
+2. **Random Forest:** Bagged ensemble of 200 depth-limited trees (`max_depth=8`, `min_samples_leaf=5`) to capture feature interactions without memorising noisy daily weather values.
+3. **Gradient Boosting (`HistGradientBoostingClassifier`):** Shallow sequential trees (`max_depth=3`, `min_samples_leaf=30`) tuned via 5-fold cross-validation (`GridSearchCV` scoring on `ROC-AUC`, best `learning_rate=0.03`).
+4. **Soft-Voting Ensemble (Final Model):** Weighted probability average (`[2, 1, 2]`) combining Logistic Regression, Random Forest, and tuned Gradient Boosting.
+
+### Validation Performance
 
 | Model | Accuracy | Macro F1 | ROC-AUC |
 |-------|----------|----------|---------|
-| Logistic Regression | 0.765 | 0.724 | 0.835 |
-| Random Forest | 0.752 | 0.710 | 0.832 |
-| Gradient Boosting | 0.764 | 0.724 | 0.838 |
-| **Soft-Voting Ensemble (Final)** | **0.771** | **0.730** | **0.842** |
+| Logistic Regression | 0.7651 | 0.7244 | 0.8348 |
+| Random Forest | 0.7524 | 0.7095 | 0.8317 |
+| Gradient Boosting | 0.7635 | 0.7237 | 0.8379 |
+| **Soft-Voting Ensemble (Final)** | **0.7714** | **0.7303** | **0.8420** |
 
-Controlling tree depth improved Random Forest (`0.811` to `0.832` ROC-AUC) and Gradient Boosting (`0.812` to `0.838` ROC-AUC) by reducing overfitting, and combining the three models in a soft-voting ensemble gave the strongest overall score across all three metrics.
+*(Constraining tree depth improved Random Forest ROC-AUC from `0.811` to `0.832` and Gradient Boosting ROC-AUC from `0.812` to `0.838`, while combining all three models achieved the best score on every metric.)*
 
-**Key findings:**
-- **Age is the strongest predictor:** About 83% of deaths under age 5 were climate-sensitive, compared with about 29% of deaths over age 60.
-- **Year of death is the second strongest feature:** The share of climate-sensitive deaths shifts noticeably across years, which may reflect public health interventions or changes in cause-of-death recording over time.
-- **Single-day weather is a weak standalone signal:** Daily average temperature overlaps heavily between both groups, suggesting lagged multi-week rainfall and temperature data (such as the schema in `downloaded_climate_features_data_dictionary.csv`) would add useful context in future work.
+---
+
+## Feature Importance and Key Findings
+
+Permutation importance on the validation set (`ROC-AUC` drop across 10 shuffles) highlights what drives the final ensemble:
+
+| Rank | Feature | Mean ROC-AUC Drop | Interpretation |
+|------|---------|-------------------|----------------|
+| 1 | `age` | `0.1672` | Primary predictor; young children face the highest climate-sensitive risk |
+| 2 | `death_year` | `0.0857` | Captures strong year-over-year shifts in recorded climate-sensitive share |
+| 3 | `age_group_Over 60` | `0.0236` | Reinforces lower climate-sensitive share among older adults |
+| 4 | `age_group_19 to 60` | `0.0066` | Separates working-age adults from paediatric cases |
+| 5 | `gender_Male` | `0.0029` | Reflects lower climate-sensitive share among male deaths |
+| 6 | `age_group_6 to 18` | `0.0017` | Distinguishes school-age children from under-5s |
+| 7 | `temp_range` | `0.0014` | Daily temperature swing contributes more than daily mean temperature |
+
+---
+
+## Limitations and Future Work
+
+- **Error rate:** At **77.1%** validation accuracy, roughly 1 in 4 cases is still misclassified because demographic and same-day weather variables do not capture individual clinical history or household living conditions.
+- **Lagged weather exposure:** Diseases such as malaria and waterborne infections typically lag rainfall and temperature shifts by 1 to 12 weeks. Integrating the multi-week satellite features documented in `downloaded_climate_features_data_dictionary.csv` (7-, 30-, and 90-day CHIRPS rainfall, ERA5-Land temperature, MODIS vegetation index, and SRTM elevation/slope) is the most promising next step.
+- **Assumed rainy calendar:** The `season` flag uses typical Ugandan wet months rather than measured cumulative rainfall anomalies.
+- **Geographic transferability:** Because records are concentrated in specific surveyed communities, performance in newly surveyed regions should be validated with location-grouped cross-validation before wider deployment.
+
+---
 
 ## Getting Started
 
-Install the required Python libraries:
+### Prerequisites
 
-```bash
-pip install pandas numpy scikit-learn matplotlib seaborn
-```
+- Python 3.10 or newer
+- `pandas`, `numpy`, `scikit-learn`, `matplotlib`, `seaborn`
 
-Open `Climate-Risk-and-Health-Prediction.ipynb` in Jupyter or VS Code and run all cells from top to bottom. Running the final section writes the test predictions to `Submission.csv`.
+### Installation and Execution
+
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/Latimax/Climate-Risk-and-Health-Prediction.git
+   cd Climate-Risk-and-Health-Prediction
+   ```
+2. Install the required packages:
+   ```bash
+   pip install pandas numpy scikit-learn matplotlib seaborn
+   ```
+3. Open `Climate-Risk-and-Health-Prediction.ipynb` in Jupyter Notebook, JupyterLab, or VS Code and run all cells from top to bottom. The final section trains the ensemble on the full training dataset and outputs `Submission.csv` (1,030 rows).
+
+---
 
 ## Repository Structure
 
 ```text
 .
-├── Climate-Risk-and-Health-Prediction.ipynb         # Full analysis and modelling notebook
-├── Project Description.docx                         # Project brief
-├── data_dictionary.csv                              # Column descriptions for the main dataset
-├── downloaded_climate_features_data_dictionary.csv  # Dictionary of external climate features
-├── Train (1).csv                                    # Training data
-├── Test.csv                                         # Test data
-├── Submission.csv                                   # Predictions for the test set
+├── Climate-Risk-and-Health-Prediction.ipynb         # Full EDA, feature engineering, and modelling notebook
+├── Project Description.docx                         # Capstone project brief and deliverables
+├── data_dictionary.csv                              # Descriptions of the 13 columns in the main dataset
+├── downloaded_climate_features_data_dictionary.csv  # Reference dictionary for lagged satellite climate features
+├── Train (1).csv                                    # Training dataset (3,146 labelled records)
+├── Test.csv                                         # Test dataset (1,030 unlabelled records)
+├── Submission.csv                                   # Final ensemble predictions for Test.csv
 └── README.md                                        # Project documentation
 ```
